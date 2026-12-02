@@ -152,6 +152,18 @@ final class StubIntegrityTest extends TestCase
         $this->assertStringNotContainsString("config('advanced-select", $select);
     }
 
+    public function testSelectSupportsMultipleValues(): void
+    {
+        $select = (string) file_get_contents(self::STUBS.'/select.blade.php.stub');
+
+        $this->assertStringContainsString('public bool $multiple = false;', $select);
+        $this->assertStringContainsString('public array $selectedLabels = [];', $select);
+        $this->assertStringContainsString('public function selectedLabelsResolved(): array', $select);
+        $this->assertStringContainsString('public function removeSelected($key): void', $select);
+        $this->assertStringContainsString('aria-multiselectable', $select);
+        $this->assertStringContainsString("this.\$wire.set('value', this.selected.map", $select);
+    }
+
     public function testEditorDoesNotLoadStoredHtmlThroughInnerHtml(): void
     {
         $editor = (string) file_get_contents(self::STUBS.'/editor.blade.php.stub');

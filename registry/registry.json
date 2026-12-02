@@ -87,7 +87,7 @@
         "select": {
             "type": "livewire",
             "version": "0.1.0",
-            "description": "Advanced select with server-side search and load-more (Eloquent model mode) or an external API",
+            "description": "Advanced select with server-side search and load-more (Eloquent model mode) or an external API, single or multiple",
             "files": [
                 "select.blade.php"
             ]

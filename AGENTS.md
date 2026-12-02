@@ -114,7 +114,7 @@ All Blade components are used as `<x-{prefix}.name>`. Livewire components are us
 | `badge` | blade | `variant` (default/secondary/outline/success/warning/destructive) |
 | `alert` | blade | `variant` (info/success/warning/destructive), `title`, `dismissible` (Alpine `x-show`); `role=alert` for warning/destructive, `status` otherwise |
 | `modal` | blade | `name` (required), `title`, `description`, `size` (sm/md/lg/xl), `closeable`, `show`; native `<dialog>` |
-| `select` | livewire | Eloquent `model` mode or client `endpoint` mode; see below |
+| `select` | livewire | Eloquent `model` mode or client `endpoint` mode; single or multiple; see below |
 | `editor` | livewire | Quill 2 rich text; see below |
 
 ### Form-control error convention
@@ -149,7 +149,11 @@ Livewire 4 single-file component (starts with `<?php`, `new class extends Compon
 - `perPage` is clamped to 1–50. `searchMode` is `contains` (leading wildcard) or `prefix`; `contains` cannot use a normal B-tree index. `minSearchLength` must be ≥ 0. `orderBy` must match `^[A-Za-z0-9_]+$`.
 - `labelKey` supports comma-separated columns (`"code,name"`) joined with ` - ` and dot-notation relations (eager loaded); each part is limited to 80 characters.
 - `filters` keys are only applied when allowlisted by `filterable` (defaults to the `filters` keys). Dot notation filters use `whereHas`.
-- `allLabel`/`allValue` add a synthetic "all" option; `clearSelection()` returns to `allValue` when set, otherwise `null`.
+- `allLabel`/`allValue` add a synthetic "all" option in single mode; `clearSelection()` returns to `allValue` when set, otherwise `null`. They are ignored when `multiple` is set.
+- `multiple` binds an array of values. The mount normalises a scalar to a one-item array; selected values render as removable chips; clicking an option toggles it and keeps the dropdown open. `selectItem()` toggles, `removeSelected()` removes one chip, and `clearSelection()` returns `[]`.
+- Model mode `selectedLabelsResolved` resolves labels for every selected value, including values outside the current page (one extra `whereIn` query). `selectedLabels` is an optional `value => label` fallback.
+- Endpoint mode keeps a client-side selected array and writes the array through `$wire.set('value', ...)`. Pass `selected-labels` (`value => label`) for initial labels; otherwise the raw value is shown.
+- `required` means at least one value in multiple mode. There is no native HTML validation; the host must validate the array (`'ids.*' => 'integer'`).
 - `selectItem()` re-checks existence through the base query before accepting a value.
 - `hasMore` is a heuristic: `count(items) === page * perPage`; the query limit is `page * perPage`.
 

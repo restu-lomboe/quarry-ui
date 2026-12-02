@@ -11,6 +11,12 @@ new class extends Component
     #[Modelable]
     public $value = null;
 
+    #[Locked]
+    public bool $multiple = false;
+
+    #[Locked]
+    public array $selectedLabels = [];
+
     // ===== mode 1: directly from an Eloquent model =====
     #[Locked]
     public ?string $model = null;
@@ -92,6 +98,8 @@ new class extends Component
         string $searchMode = 'contains',
         int $minSearchLength = 0,
         ?string $orderBy = null,
+        bool $multiple = false,
+        array $selectedLabels = [],
     ) {
         abort_if(! $model && ! $endpoint, 500, 'The select requires either `model` or `endpoint`.');
 
@@ -122,14 +130,25 @@ new class extends Component
         $this->labelKey = $labelKey;
         $this->placeholder = $placeholder;
         $this->perPage = max(1, min($perPage, 50));
-        $this->value = $value;
+        $this->multiple = $multiple;
+        $this->selectedLabels = $selectedLabels;
+
+        if ($multiple) {
+            $this->value = is_array($value)
+                ? array_values(array_filter($value, fn ($item): bool => is_scalar($item)))
+                : (blank($value) ? [] : [$value]);
+        } else {
+            $this->value = $value;
+        }
+
         $this->initialSelectedLabel = $selectedLabel;
         $this->required = $required;
         $this->filters = $filters;
         // Preserve the existing filter keys as the allowlist when none is provided.
         $this->filterable = $filterable !== [] ? $filterable : array_keys($filters);
-        $this->allLabel = $allLabel;
-        $this->allValue = $allValue;
+        // "All" is a single-select concept; multiple uses explicit values.
+        $this->allLabel = $multiple ? null : $allLabel;
+        $this->allValue = $multiple ? null : $allValue;
 
         abort_unless(in_array($searchMode, ['contains', 'prefix'], true), 500, 'Invalid search mode.');
         abort_if($minSearchLength < 0, 500, 'minSearchLength must be greater than or equal to zero.');
@@ -141,7 +160,7 @@ new class extends Component
         $this->minSearchLength = $minSearchLength;
         $this->orderBy = $orderBy;
 
-        if ($this->allLabel !== null && (string) $this->value === (string) $this->allValue) {
+        if (! $this->multiple && $this->allLabel !== null && (string) $this->value === (string) $this->allValue) {
             $this->initialSelectedLabel = $this->allLabel;
         }
     }
@@ -307,6 +326,10 @@ new class extends Component
             return null;
         }
 
+        if ($this->multiple) {
+            return null;
+        }
+
         if ($this->value !== null && ! is_scalar($this->value)) {
             return null;
         }
@@ -339,6 +362,59 @@ new class extends Component
         return $row ? $this->buildLabel($row) : null;
     }
 
+    #[Computed]
+    public function selectedLabelsResolved(): array
+    {
+        if (! $this->usesModel() || ! $this->multiple) {
+            return [];
+        }
+
+        $values = is_array($this->value) ? $this->value : [];
+        $values = array_values(array_filter($values, fn ($value): bool => is_scalar($value) && (string) $value !== ''));
+
+        if ($values === []) {
+            return [];
+        }
+
+        $labels = [];
+
+        foreach ($this->items as $item) {
+            $labels[(string) $item[$this->valueKey]] = $item[$this->labelKey];
+        }
+
+        $missing = array_values(array_filter(
+            $values,
+            fn ($value): bool => ! array_key_exists((string) $value, $labels),
+        ));
+
+        if ($missing !== []) {
+            $query = $this->baseQuery()->whereIn($this->valueKey, $missing);
+            $relations = $this->labelRelations();
+
+            if ($relations !== []) {
+                $query->with($relations);
+            } else {
+                $query->select(array_unique(array_merge([$this->valueKey], $this->labelKeys())));
+            }
+
+            foreach ($query->get() as $row) {
+                $labels[(string) $row->{$this->valueKey}] = $this->buildLabel($row);
+            }
+        }
+
+        $selected = [];
+
+        foreach ($values as $value) {
+            $key = (string) $value;
+            $selected[] = [
+                'value' => $value,
+                'label' => (string) ($labels[$key] ?? $this->selectedLabels[$key] ?? $key),
+            ];
+        }
+
+        return $selected;
+    }
+
     public function loadMore(): void
     {
         if (! $this->hasMore) {
@@ -355,6 +431,38 @@ new class extends Component
             return;
         }
 
+        if ($this->multiple) {
+            if ($key === null) {
+                return;
+            }
+
+            $values = is_array($this->value) ? $this->value : [];
+            $existing = null;
+
+            foreach ($values as $index => $selected) {
+                if (is_scalar($selected) && (string) $selected === (string) $key) {
+                    $existing = $index;
+                    break;
+                }
+            }
+
+            if ($existing !== null) {
+                array_splice($values, $existing, 1);
+                $this->value = array_values($values);
+
+                return;
+            }
+
+            if ($this->usesModel() && ! $this->baseQuery()->where($this->valueKey, $key)->exists()) {
+                return;
+            }
+
+            $values[] = $key;
+            $this->value = array_values($values);
+
+            return;
+        }
+
         if ($this->allLabel !== null && (string) $key === (string) $this->allValue) {
             $this->value = $key;
 
@@ -368,9 +476,44 @@ new class extends Component
         $this->value = $key;
     }
 
+    public function removeSelected($key): void
+    {
+        if (! $this->multiple || ! is_scalar($key)) {
+            return;
+        }
+
+        $this->value = array_values(array_filter(
+            is_array($this->value) ? $this->value : [],
+            fn ($selected): bool => ! is_scalar($selected) || (string) $selected !== (string) $key,
+        ));
+    }
+
+    public function isSelected($key): bool
+    {
+        if ($key === null) {
+            return ! $this->multiple && ($this->value === null || $this->value === '');
+        }
+
+        if (! is_scalar($key)) {
+            return false;
+        }
+
+        if ($this->multiple) {
+            foreach ((array) $this->value as $selected) {
+                if (is_scalar($selected) && (string) $selected === (string) $key) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        return (string) $this->value === (string) $key;
+    }
+
     public function clearSelection(): void
     {
-        $this->value = $this->allLabel !== null ? $this->allValue : null;
+        $this->value = $this->multiple ? [] : ($this->allLabel !== null ? $this->allValue : null);
     }
 };
 
@@ -380,6 +523,8 @@ new class extends Component
     @if ($usesModel = $this->usesModel())
         @php
             $resolvedLabel = $this->selectedLabelResolved;
+            $selectedOptions = $this->selectedLabelsResolved;
+            $hasSelection = $multiple ? $selectedOptions !== [] : $resolvedLabel !== null;
             $optionOffset = $allLabel !== null ? 1 : 0;
         @endphp
         <!-- ===================== MODE: MODEL (server-driven) ===================== -->
@@ -459,23 +604,55 @@ new class extends Component
             @click.outside="close()"
             class="relative w-full">
 
-            <button type="button" x-ref="trigger" @click="toggle()"
-                @keydown.arrow-down.prevent="openDropdown()"
-                @keydown.arrow-up.prevent="openDropdown()"
-                class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                role="combobox"
-                aria-haspopup="listbox"
-                :aria-expanded="open"
-                :aria-controls="$id('advanced-select-listbox')"
-                :aria-activedescendant="activeDescendant()"
-                aria-required="{{ $required ? 'true' : 'false' }}">
-                <span class="truncate {{ $resolvedLabel ? 'pr-6 text-foreground' : 'text-muted-foreground' }}">{{ $resolvedLabel ?: $placeholder }} @if($required && !$resolvedLabel)<span class="text-destructive">*</span>@endif</span>
-                <span class="flex shrink-0 items-center gap-2">
-                    <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </span>
-            </button>
+            @if ($multiple)
+                <div x-ref="trigger" @click="toggle()"
+                    @keydown.arrow-down.prevent="openDropdown()"
+                    @keydown.arrow-up.prevent="openDropdown()"
+                    @keydown.enter.prevent="toggle()"
+                    @keydown.space.prevent="toggle()"
+                    class="flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    role="combobox"
+                    aria-haspopup="listbox"
+                    :aria-expanded="open"
+                    :aria-controls="$id('advanced-select-listbox')"
+                    :aria-activedescendant="activeDescendant()"
+                    aria-required="{{ $required ? 'true' : 'false' }}"
+                    tabindex="0">
+                    @forelse ($selectedOptions as $selected)
+                        <span class="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs text-foreground">
+                            <span class="truncate">{{ $selected['label'] }}</span>
+                            <button type="button" wire:click="removeSelected(@js($selected['value']))" @click.stop @keydown.stop
+                                class="inline-flex shrink-0 appearance-none items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                aria-label="Remove {{ $selected['label'] }}" title="Remove {{ $selected['label'] }}">
+                                <svg class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                            </button>
+                        </span>
+                    @empty
+                        <span class="truncate text-muted-foreground">{{ $placeholder }} @if($required)<span class="text-destructive">*</span>@endif</span>
+                    @endforelse
+                    <span class="ml-auto flex shrink-0 items-center gap-2">
+                        <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </span>
+                </div>
+            @else
+                <button type="button" x-ref="trigger" @click="toggle()"
+                    @keydown.arrow-down.prevent="openDropdown()"
+                    @keydown.arrow-up.prevent="openDropdown()"
+                    class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    role="combobox"
+                    aria-haspopup="listbox"
+                    :aria-expanded="open"
+                    :aria-controls="$id('advanced-select-listbox')"
+                    :aria-activedescendant="activeDescendant()"
+                    aria-required="{{ $required ? 'true' : 'false' }}">
+                    <span class="truncate {{ $resolvedLabel ? 'pr-6 text-foreground' : 'text-muted-foreground' }}">{{ $resolvedLabel ?: $placeholder }} @if($required && !$resolvedLabel)<span class="text-destructive">*</span>@endif</span>
+                    <span class="flex shrink-0 items-center gap-2">
+                        <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </span>
+                </button>
+            @endif
 
-            @if ($resolvedLabel)
+            @if ($hasSelection)
                 <button type="button" wire:click="clearSelection" @click.stop="closeAndFocus()"
                     class="absolute right-9 top-1/2 z-10 inline-flex -translate-y-1/2 appearance-none items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     aria-label="Clear selection" title="Clear selection">
@@ -499,6 +676,7 @@ new class extends Component
                 </div>
 
                 <ul role="listbox" :id="$id('advanced-select-listbox')"
+                    aria-multiselectable="{{ $multiple ? 'true' : 'false' }}"
                     data-has-more="{{ $this->hasMore ? 'true' : 'false' }}"
                     class="max-h-64 space-y-0.5 overflow-hidden overflow-y-auto [&::-webkit-scrollbar]:w-3 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/40 [&::-webkit-scrollbar-track]:bg-muted"
                     @scroll="onScroll($event)">
@@ -510,13 +688,13 @@ new class extends Component
                         <li wire:key="advanced-select-item-all"
                             :id="$id('advanced-select-option', 'all')"
                             role="option"
-                            aria-selected="{{ (string) $value === (string) $allValue ? 'true' : 'false' }}"
+                            aria-selected="{{ $this->isSelected($allValue) ? 'true' : 'false' }}"
                             wire:click="selectItem(@js($allValue))" @click="closeAndFocus()"
                             @mouseenter="activeIndex = 0"
                             :class="{ 'bg-muted': activeIndex === 0 }"
-                            class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted {{ (string) $value === (string) $allValue ? 'text-primary' : 'text-foreground' }}">
+                            class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted {{ $this->isSelected($allValue) ? 'text-primary' : 'text-foreground' }}">
                             <span class="truncate">{{ $allLabel }}</span>
-                            @if ((string) $value === (string) $allValue)
+                            @if ($this->isSelected($allValue))
                                 <svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                             @endif
                         </li>
@@ -531,13 +709,18 @@ new class extends Component
                         <li wire:key="advanced-select-item-{{ $item[$valueKey] }}"
                             :id="$id('advanced-select-option', 'item-' + @js($item[$valueKey]))"
                             role="option"
-                            aria-selected="{{ (string) $value === (string) $item[$valueKey] ? 'true' : 'false' }}"
-                            wire:click="selectItem(@js($item[$valueKey]))" @click="closeAndFocus()"
+                            aria-selected="{{ $this->isSelected($item[$valueKey]) ? 'true' : 'false' }}"
+                            wire:click="selectItem(@js($item[$valueKey]))"
+                            @if ($multiple)
+                                @click="$nextTick(() => $refs.searchInput?.focus())"
+                            @else
+                                @click="closeAndFocus()"
+                            @endif
                             @mouseenter="activeIndex = {{ $optionOffset + $loop->index }}"
                             :class="{ 'bg-muted': activeIndex === {{ $optionOffset + $loop->index }} }"
-                            class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted {{ (string) $value === (string) $item[$valueKey] ? 'text-primary' : 'text-foreground' }}">
+                            class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted {{ $this->isSelected($item[$valueKey]) ? 'text-primary' : 'text-foreground' }}">
                             <span class="truncate">{{ $item[$labelKey] }}</span>
-                            @if ((string) $value === (string) $item[$valueKey])
+                            @if ($this->isSelected($item[$valueKey]))
                                 <svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                             @endif
                         </li>
@@ -549,11 +732,21 @@ new class extends Component
             </div>
         </div>
     @else
+        @php
+            $apiSelected = $multiple
+                ? collect(is_array($value) ? $value : [])->map(fn ($selectedValue) => [
+                    $valueKey => $selectedValue,
+                    $labelKey => (string) ($selectedLabels[(string) $selectedValue] ?? $selectedValue),
+                ])->values()->all()
+                : (is_scalar($value) && (string) $value !== ''
+                    ? [$valueKey => $value, $labelKey => $initialSelectedLabel]
+                    : null);
+        @endphp
         <!-- ===================== MODE: API (client-driven, Alpine + fetch) ===================== -->
         <div
             x-data="{
-                endpoint: @js($endpoint), valueKey: @js($valueKey), labelKey: @js($labelKey), perPage: @js($perPage), placeholder: @js($placeholder), required: @js($required),
-                open: false, query: '', items: [], selected: @js($value) !== null && @js($value) !== '' ? { [@js($valueKey)]: @js($value), [@js($labelKey)]: @js($initialSelectedLabel) } : null,
+                endpoint: @js($endpoint), valueKey: @js($valueKey), labelKey: @js($labelKey), perPage: @js($perPage), placeholder: @js($placeholder), required: @js($required), multiple: @js($multiple),
+                open: false, query: '', items: [], selected: @js($apiSelected),
                 loading: false, loadingMore: false, page: 1, hasMore: true, debounceTimer: null,
                 activeIndex: -1, observer: null,
                 init() {
@@ -641,38 +834,96 @@ new class extends Component
                         this.hasMore = results.length === this.perPage;
                     }).catch(() => { if (reset) this.items = []; }).finally(() => { this.loading = false; this.loadingMore = false; });
                 },
+                isSelected(item) {
+                    if (this.multiple) {
+                        return !!this.selected && this.selected.some(entry => String(entry[this.valueKey]) === String(item[this.valueKey]));
+                    }
+                    return !!this.selected && String(this.selected[this.valueKey]) === String(item[this.valueKey]);
+                },
+                hasSelection() {
+                    return this.multiple ? (!!this.selected && this.selected.length > 0) : !!this.selected;
+                },
                 select(item) {
+                    if (this.multiple) {
+                        if (this.isSelected(item)) {
+                            this.selected = this.selected.filter(entry => String(entry[this.valueKey]) !== String(item[this.valueKey]));
+                        } else {
+                            this.selected.push(item);
+                        }
+                        this.$wire.set('value', this.selected.map(entry => entry[this.valueKey]));
+                        this.$nextTick(() => { if (this.$refs.searchInput) this.$refs.searchInput.focus(); });
+                        return;
+                    }
                     this.selected = item;
                     this.query = '';
                     this.$wire.set('value', item[this.valueKey]);
                     this.closeAndFocus();
                 },
+                remove(item) {
+                    if (!this.multiple) return;
+                    this.selected = this.selected.filter(entry => String(entry[this.valueKey]) !== String(item[this.valueKey]));
+                    this.$wire.set('value', this.selected.map(entry => entry[this.valueKey]));
+                    this.$nextTick(() => { if (this.$refs.searchInput) this.$refs.searchInput.focus(); });
+                },
                 clear() {
-                    this.selected = null;
-                    this.$wire.set('value', null);
+                    this.selected = this.multiple ? [] : null;
+                    this.$wire.set('value', this.multiple ? [] : null);
                     this.closeAndFocus();
                 }
             }"
             x-id="['advanced-select-listbox', 'advanced-select-option']"
             @click.outside="close()" class="relative w-full">
 
-            <button type="button" x-ref="trigger" @click="toggle()"
-                @keydown.arrow-down.prevent="openDropdown()"
-                @keydown.arrow-up.prevent="openDropdown()"
-                class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                role="combobox"
-                aria-haspopup="listbox"
-                :aria-expanded="open"
-                :aria-controls="$id('advanced-select-listbox')"
-                :aria-activedescendant="activeDescendant()"
-                :aria-required="required ? 'true' : 'false'">
-                <span class="truncate" :class="selected ? 'pr-6 text-foreground' : 'text-muted-foreground'" x-text="selected ? selected[labelKey] : (placeholder + (required && !selected ? ' *' : ''))"></span>
-                <span class="flex shrink-0 items-center gap-2">
-                    <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </span>
-            </button>
+            @if ($multiple)
+                <div x-ref="trigger" @click="toggle()"
+                    @keydown.arrow-down.prevent="openDropdown()"
+                    @keydown.arrow-up.prevent="openDropdown()"
+                    @keydown.enter.prevent="toggle()"
+                    @keydown.space.prevent="toggle()"
+                    class="flex min-h-9 w-full flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    role="combobox"
+                    aria-haspopup="listbox"
+                    :aria-expanded="open"
+                    :aria-controls="$id('advanced-select-listbox')"
+                    :aria-activedescendant="activeDescendant()"
+                    :aria-required="required ? 'true' : 'false'"
+                    tabindex="0">
+                    <template x-for="(selectedItem, selectedIndex) in selected" :key="selectedItem[valueKey]">
+                        <span class="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-xs text-foreground">
+                            <span class="truncate" x-text="selectedItem[labelKey]"></span>
+                            <button type="button" @click.stop="remove(selectedItem)" @keydown.stop
+                                class="inline-flex shrink-0 appearance-none items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                :aria-label="'Remove ' + selectedItem[labelKey]" :title="'Remove ' + selectedItem[labelKey]">
+                                <svg class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                            </button>
+                        </span>
+                    </template>
+                    <template x-if="selected.length === 0">
+                        <span class="truncate text-muted-foreground" x-text="placeholder + (required ? ' *' : '')"></span>
+                    </template>
+                    <span class="ml-auto flex shrink-0 items-center gap-2">
+                        <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </span>
+                </div>
+            @else
+                <button type="button" x-ref="trigger" @click="toggle()"
+                    @keydown.arrow-down.prevent="openDropdown()"
+                    @keydown.arrow-up.prevent="openDropdown()"
+                    class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    role="combobox"
+                    aria-haspopup="listbox"
+                    :aria-expanded="open"
+                    :aria-controls="$id('advanced-select-listbox')"
+                    :aria-activedescendant="activeDescendant()"
+                    :aria-required="required ? 'true' : 'false'">
+                    <span class="truncate" :class="selected ? 'pr-6 text-foreground' : 'text-muted-foreground'" x-text="selected ? selected[labelKey] : (placeholder + (required && !selected ? ' *' : ''))"></span>
+                    <span class="flex shrink-0 items-center gap-2">
+                        <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                    </span>
+                </button>
+            @endif
 
-            <button type="button" x-show="selected" @click.stop="clear()"
+            <button type="button" x-show="hasSelection()" @click.stop="clear()"
                 class="absolute right-9 top-1/2 z-10 inline-flex -translate-y-1/2 appearance-none items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label="Clear selection" title="Clear selection">
                 <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -688,19 +939,19 @@ new class extends Component
                         :aria-activedescendant="activeDescendant()"
                         class="w-full rounded-md border border-input bg-background py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                 </div>
-                <ul role="listbox" :id="$id('advanced-select-listbox')" class="max-h-64 space-y-0.5 overflow-y-auto" @scroll="onScroll($event)">
+                <ul role="listbox" :id="$id('advanced-select-listbox')" :aria-multiselectable="multiple ? 'true' : 'false'" class="max-h-64 space-y-0.5 overflow-y-auto" @scroll="onScroll($event)">
                     <template x-if="loading"><li role="status" aria-live="polite" class="px-3 py-6 text-center text-xs text-muted-foreground"><svg class="mr-1.5 inline size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Loading…</li></template>
                     <template x-if="!loading && items.length === 0"><li role="status" aria-live="polite" class="px-3 py-6 text-center text-xs text-muted-foreground">No results found</li></template>
                     <template x-for="(item, itemIndex) in items" :key="item[valueKey]">
                         <li :id="$id('advanced-select-option', 'item-' + item[valueKey])"
                             role="option"
-                            :aria-selected="selected && selected[valueKey] === item[valueKey] ? 'true' : 'false'"
+                            :aria-selected="isSelected(item) ? 'true' : 'false'"
                             @click="select(item)"
                             @mouseenter="activeIndex = itemIndex"
                             class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted"
-                            :class="{ 'bg-muted': activeIndex === itemIndex, 'text-primary': selected && selected[valueKey] === item[valueKey], 'text-foreground': !(selected && selected[valueKey] === item[valueKey]) }">
+                            :class="{ 'bg-muted': activeIndex === itemIndex, 'text-primary': isSelected(item), 'text-foreground': !isSelected(item) }">
                             <span class="truncate" x-text="item[labelKey]"></span>
-                            <svg x-show="selected && selected[valueKey] === item[valueKey]" class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                            <svg x-show="isSelected(item)" class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                         </li>
                     </template>
                     <li x-show="loadingMore" role="status" aria-live="polite" class="px-3 py-2 text-center text-xs text-muted-foreground"><svg class="mr-1.5 inline size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Loading more…</li>

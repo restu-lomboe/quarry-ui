@@ -47,6 +47,7 @@ Used as `<x-ui.name>` (the prefix is configurable in `config/quarry.php`).
 <x-ui.toggle label="Email notifications" wire:model.live="notify" />
 
 <livewire:ui.select wire:model="employee_id" :model="App\Models\Employee::class" :search-columns="['name', 'code']" label-key="code,name" />
+<livewire:ui.select wire:model="employee_ids" :model="App\Models\Employee::class" :search-columns="['name', 'code']" label-key="code,name" multiple />
 <livewire:ui.editor wire:model="body" placeholder="Write something..." :min-height="300" />
 
 <x-ui.badge variant="success">Active</x-ui.badge>
@@ -84,8 +85,34 @@ Models must be allowlisted, otherwise the component answers 403:
 ],
 ```
 
-Other props: `value-key`, `label-key` (`"code,name"` joins columns), `filters`, `filterable`, `scope`, `scope-params`, `all-label`, `all-value`,
-`search-mode` (`contains` or `prefix`), `min-search-length`, `order-by`, `per-page`, `required`, `placeholder`.
+Add `multiple` to bind an array of values:
+
+```blade
+<livewire:ui.select
+    wire:model="employee_ids"
+    :model="App\Models\Employee::class"
+    :search-columns="['name', 'code']"
+    multiple
+/>
+```
+
+```php
+public array $employee_ids = [];
+
+protected $rules = [
+    'employee_ids' => ['array'],
+    'employee_ids.*' => ['integer'],
+];
+```
+
+In multiple mode selected values render as removable chips. Clicking an option toggles it and keeps the dropdown open.
+`all-label`/`all-value` are single-select only and are ignored when `multiple` is set. Model mode resolves the selected
+labels server-side; endpoint mode accepts a `selected-labels` map (`value => label`) for initial values, because the
+client has no other way to label selections that are not in the first response.
+
+Other props: `multiple`, `selected-labels`, `value-key`, `label-key` (`"code,name"` joins columns), `filters`, `filterable`,
+`scope`, `scope-params`, `all-label`, `all-value`, `search-mode` (`contains` or `prefix`), `min-search-length`, `order-by`,
+`per-page`, `required`, `placeholder`.
 Search columns should be indexed: `contains` uses a leading wildcard.
 
 ### editor
