@@ -69,6 +69,8 @@ final class StubIntegrityTest extends TestCase
             '/@isset\s*\(/' => '/@endisset\b/',
             '/@php\b/' => '/@endphp\b/',
             '/@foreach\s*\(/' => '/@endforeach\b/',
+            '/@assets\b/' => '/@endassets\b/',
+            '/@script\b/' => '/@endscript\b/',
             '/\{\{/' => '/\}\}/',
             '/\{!!/' => '/!!\}/',
         ];
@@ -156,5 +158,49 @@ final class StubIntegrityTest extends TestCase
 
         $this->assertStringContainsString('clipboard.convert', $editor);
         $this->assertDoesNotMatchRegularExpression('/root\.innerHTML\s*=(?!=)/', $editor);
+    }
+
+    public function testEditorCanSkipItsCdnLoader(): void
+    {
+        $editor = (string) file_get_contents(self::STUBS.'/editor.blade.php.stub');
+
+        $this->assertStringContainsString("config('quarry.editor.load_quill', true)", $editor);
+    }
+
+    public function testEditorToolbarButtonsAreSafeInsideForms(): void
+    {
+        $editor = (string) file_get_contents(self::STUBS.'/editor.blade.php.stub');
+
+        $this->assertDoesNotMatchRegularExpression('/<button(?![^>]*\btype=)/', $editor);
+    }
+
+    public function testEditorDoesNotClipQuillPopovers(): void
+    {
+        $editor = (string) file_get_contents(self::STUBS.'/editor.blade.php.stub');
+
+        $this->assertStringNotContainsString('overflow-hidden', $editor);
+    }
+
+    public function testEditorKeepsQuillOutOfAlpineReactiveState(): void
+    {
+        $editor = (string) file_get_contents(self::STUBS.'/editor.blade.php.stub');
+
+        $this->assertStringContainsString('this.$refs.editor._quill = quill', $editor);
+        $this->assertStringNotContainsString('this.quill', $editor);
+    }
+
+    public function testEditorXDataAttributeHasNoRawDoubleQuotes(): void
+    {
+        $editor = (string) file_get_contents(self::STUBS.'/editor.blade.php.stub');
+
+        $start = strpos($editor, 'x-data="');
+        $end = strpos($editor, '}"', $start);
+
+        $this->assertNotFalse($start);
+        $this->assertNotFalse($end);
+
+        $xData = substr($editor, $start + 8, $end - $start - 8);
+
+        $this->assertStringNotContainsString('"', $xData);
     }
 }

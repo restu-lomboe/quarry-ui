@@ -7,7 +7,7 @@ Nothing is loaded from `vendor` at runtime.
 
 ## Requirements
 
-PHP 8.2+, Laravel 12 or 13, Livewire 4, Tailwind CSS v4. No npm packages are required by this package.
+PHP 8.2+, Laravel 12 or 13, Livewire 4, Tailwind CSS v4. No npm packages are required by default; the editor can optionally use Quill from npm.
 
 ## Install
 
@@ -90,12 +90,54 @@ Search columns should be indexed: `contains` uses a leading wildcard.
 
 ### editor
 
-Rich text editor on Quill 2.0.2, loaded from jsDelivr by `@assets` (no npm needed). Props: `placeholder`, `upload-endpoint`, `min-height`.
+Rich text editor on [Quill 2.0.2](https://quilljs.com/). Props: `placeholder`, `upload-endpoint`, `min-height`.
 
 - The value is **raw HTML from the browser**. Sanitize it on the server before storing it or rendering it with `{!! !!}`.
 - The image button is commented out in the stub. To enable it, uncomment `ql-image` and make `upload-endpoint` return `{ "url": "..." }`.
 - The editor loads its initial value through Quill's clipboard conversion (not `innerHTML`), so scripts and event attributes in stored HTML are dropped.
-- Apps with a strict Content-Security-Policy must allow `cdn.jsdelivr.net` (or self-host Quill and edit the `@assets` block).
+- The link button follows Quill's default: select text first, then click the link icon. The inline tooltip opens next to the selection.
+- Apps with a strict Content-Security-Policy must allow the CDN or self-host Quill.
+
+#### Loading Quill
+
+By default the stub loads Quill 2.0.2 from jsDelivr via `@assets`; no npm install is required. To load Quill yourself, set:
+
+```php
+// config/quarry.php
+'editor' => [
+    'load_quill' => false,
+],
+```
+
+Then choose one:
+
+**npm + Vite**
+
+```bash
+npm install quill
+```
+
+```js
+// resources/js/app.js
+import Quill from 'quill';
+import 'quill/dist/quill.snow.css';
+
+window.Quill = Quill;
+```
+
+The normal `@vite(['resources/css/app.css', 'resources/js/app.js'])` in your layout is enough. The editor instance is still created per component; only the library is global.
+
+**CDN in the layout**
+
+```blade
+{{-- resources/views/layouts/app.blade.php --}}
+<link href="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.snow.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.js"></script>
+```
+
+Use **one** approach. If you switch from npm to the CDN, remove the `quill` imports from `resources/js/app.js` (and the dependency) or Vite will still try to resolve the package.
+
+With either option, the component waits up to ~5 seconds for a global `Quill` before giving up. See the [Quill documentation](https://quilljs.com/) for toolbar modules, formats, and themes.
 
 ## Theming
 

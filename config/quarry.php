@@ -24,6 +24,12 @@ return [
         'css_entry' => 'resources/css/app.css',
     ],
 
+    'editor' => [
+        // true  = the component loads Quill 2 from jsDelivr via @assets.
+        // false = your app loads Quill globally (npm + Vite or a CDN tag in the layout).
+        'load_quill' => false,
+    ],
+
     'select' => [
         // Eloquent models the select is allowed to query. Empty = every model is refused.
         // e.g. App\Models\Employee::class

@@ -4,7 +4,8 @@ use Livewire\Component;
 use Livewire\Attributes\Modelable;
 
 /*
- * Rich text editor built on Quill 2 (loaded from jsDelivr by @assets below).
+ * Rich text editor built on Quill 2 (loaded by the assets block below, or globally by the host
+ * when quarry.editor.load_quill is false).
  *
  * The value is raw HTML produced in the browser. Never trust it: sanitize it on the server
  * before you store it or render it with {!! !!}.
@@ -37,16 +38,15 @@ new class extends Component {
 <div
     wire:ignore
     x-data="{
-        quill: null,
         starting: false,
         debounceTimer: null,
 
         async init() {
             // Alpine calls init() on its own and x-init calls it again: only start once.
-            if (this.quill || this.starting) return;
+            if (this.$refs.editor._quill || this.starting) return;
             this.starting = true;
 
-            // Quill comes from @assets; wait for it if Alpine boots first (max ~5s).
+            // Quill is loaded by the assets block below (or globally by the host); wait for it if Alpine boots first (max ~5s).
             for (let i = 0; i < 100 && typeof Quill === 'undefined'; i++) {
                 await new Promise((resolve) => setTimeout(resolve, 50));
             }
@@ -57,7 +57,7 @@ new class extends Component {
                 return;
             }
 
-            this.quill = new Quill(this.$refs.editor, {
+            const quill = new Quill(this.$refs.editor, {
                 theme: 'snow',
                 placeholder: @js($placeholder),
                 modules: {
@@ -66,28 +66,49 @@ new class extends Component {
                 },
             });
 
+            // Keep Quill off Alpine's reactive proxy: proxying the instance breaks
+            // its selection internals and undo/redo throws a null offset error.
+            this.$refs.editor._quill = quill;
+
             // Load the initial value through Quill's clipboard instead of assigning innerHTML:
             // it drops unknown tags and attributes (e.g. <img onerror=...>) that would otherwise run.
-            this.quill.setContents(this.quill.clipboard.convert({ html: @js($value) }), 'silent');
-            this.updateWordCount();
+            quill.setContents(quill.clipboard.convert({ html: @js($value) }), 'silent');
+            this.updateWordCount(quill);
 
-            this.quill.on('text-change', () => {
+            quill.on('text-change', () => {
                 this.$refs.saveStatus.textContent = 'Unsaved changes';
-                this.updateWordCount();
+                this.updateWordCount(quill);
                 clearTimeout(this.debounceTimer);
                 this.debounceTimer = setTimeout(() => {
-                    this.$wire.set('value', this.quill.root.innerHTML);
+                    this.$wire.set('value', quill.root.innerHTML);
                     this.$refs.saveStatus.textContent = 'Saved';
                 }, 500);
             });
         },
 
-        updateWordCount() {
-            var count = this.quill.getText().trim().split(/\s+/).filter(Boolean).length;
+        updateWordCount(quill) {
+            var count = quill.getText().trim().split(/\s+/).filter(Boolean).length;
             this.$refs.wordCount.textContent = count + (count === 1 ? ' word' : ' words');
         },
 
+        undo() {
+            var quill = this.$refs.editor._quill;
+            if (!quill) return;
+            quill.focus();
+            quill.history.undo();
+        },
+
+        redo() {
+            var quill = this.$refs.editor._quill;
+            if (!quill) return;
+            quill.focus();
+            quill.history.redo();
+        },
+
         imageHandler() {
+            var quill = this.$refs.editor._quill;
+            if (!quill) return;
+
             var input = document.createElement('input');
             input.setAttribute('type', 'file');
             input.setAttribute('accept', 'image/*');
@@ -107,20 +128,21 @@ new class extends Component {
                 })
                     .then(res => res.json())
                     .then(data => {
-                        var range = this.quill.getSelection(true);
-                        this.quill.insertEmbed(range.index, 'image', data.url);
+                        var range = quill.getSelection(true);
+                        quill.insertEmbed(range.index, 'image', data.url);
                     })
                     .catch(() => alert('Image upload failed'));
             };
         },
     }"
     x-init="init()"
-    class="w-full overflow-hidden rounded-lg border border-input bg-background text-foreground shadow-xs [&_.ql-container.ql-snow]:border-0! [&_.ql-container]:[font-family:inherit]! [&_.ql-container]:text-sm! [&_.ql-editor.ql-blank::before]:text-muted-foreground! [&_.ql-editor.ql-blank::before]:not-italic [&_.ql-fill]:fill-current! [&_.ql-picker-options]:border-border! [&_.ql-picker-options]:bg-background! [&_.ql-picker]:text-inherit! [&_.ql-stroke]:stroke-current! [&_.ql-toolbar.ql-snow]:border-x-0! [&_.ql-toolbar.ql-snow]:border-t-0! [&_.ql-toolbar.ql-snow]:border-b! [&_.ql-toolbar.ql-snow]:border-border! [&_.ql-toolbar_button.ql-active]:text-primary! [&_.ql-toolbar_button:hover]:text-primary!"
+    class="relative w-full rounded-lg border border-input bg-background text-foreground shadow-xs [&_.ql-container.ql-snow]:border-0! [&_.ql-container]:[font-family:inherit]! [&_.ql-container]:text-sm! [&_.ql-editor.ql-blank::before]:text-muted-foreground! [&_.ql-editor.ql-blank::before]:not-italic [&_.ql-fill]:fill-current! [&_.ql-picker-options]:z-30! [&_.ql-picker-options]:border-border! [&_.ql-picker-options]:bg-background! [&_.ql-picker]:text-inherit! [&_.ql-stroke]:stroke-current! [&_.ql-toolbar.ql-snow]:border-x-0! [&_.ql-toolbar.ql-snow]:border-t-0! [&_.ql-toolbar.ql-snow]:border-b! [&_.ql-toolbar.ql-snow]:border-border! [&_.ql-toolbar_button.ql-active]:text-primary! [&_.ql-toolbar_button:hover]:text-primary! [&_.ql-tooltip]:z-30! [&_.ql-tooltip]:border-border! [&_.ql-tooltip]:bg-background! [&_.ql-tooltip]:text-foreground! [&_.ql-tooltip]:shadow-lg! [&_.ql-tooltip_a]:text-primary! [&_.ql-tooltip_a.ql-action::after]:border-border! [&_.ql-tooltip_input]:border-border! [&_.ql-tooltip_input]:bg-background! [&_.ql-tooltip_input]:text-foreground!"
 >
-    <div x-ref="toolbar" class="flex flex-wrap items-center gap-0.5 bg-muted/50 px-2 py-1.5">
+    <div x-ref="toolbar" role="toolbar" aria-label="Rich text formatting"
+        class="flex flex-wrap items-center gap-0.5 rounded-t-lg bg-muted/50 px-2 py-1.5">
 
         <span class="ql-formats">
-            <select class="ql-header" title="Heading">
+            <select class="ql-header" title="Heading" aria-label="Heading">
                 <option value="1">Heading 1</option>
                 <option value="2">Heading 2</option>
                 <option value="3">Heading 3</option>
@@ -131,50 +153,50 @@ new class extends Component {
         <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
 
         <span class="ql-formats">
-            <button class="ql-bold" title="Bold"></button>
-            <button class="ql-italic" title="Italic"></button>
-            <button class="ql-underline" title="Underline"></button>
-            <button class="ql-strike" title="Strikethrough"></button>
+            <button type="button" class="ql-bold" title="Bold"></button>
+            <button type="button" class="ql-italic" title="Italic"></button>
+            <button type="button" class="ql-underline" title="Underline"></button>
+            <button type="button" class="ql-strike" title="Strikethrough"></button>
         </span>
 
         <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
 
         <span class="ql-formats">
-            <button class="ql-blockquote" title="Quote"></button>
-            <button class="ql-code-block" title="Code block"></button>
+            <button type="button" class="ql-blockquote" title="Quote"></button>
+            <button type="button" class="ql-code-block" title="Code block"></button>
         </span>
 
         <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
 
         <span class="ql-formats">
-            <button class="ql-list" value="ordered" title="Numbered list"></button>
-            <button class="ql-list" value="bullet" title="Bullet list"></button>
-            <button class="ql-indent" value="-1" title="Decrease indent"></button>
-            <button class="ql-indent" value="+1" title="Increase indent"></button>
+            <button type="button" class="ql-list" value="ordered" title="Numbered list"></button>
+            <button type="button" class="ql-list" value="bullet" title="Bullet list"></button>
+            <button type="button" class="ql-indent" value="-1" title="Decrease indent"></button>
+            <button type="button" class="ql-indent" value="+1" title="Increase indent"></button>
         </span>
 
         <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
 
         <span class="ql-formats">
-            <button class="ql-align" value="" title="Align left"></button>
-            <button class="ql-align" value="center" title="Align center"></button>
-            <button class="ql-align" value="right" title="Align right"></button>
+            <button type="button" class="ql-align" value="" title="Align left"></button>
+            <button type="button" class="ql-align" value="center" title="Align center"></button>
+            <button type="button" class="ql-align" value="right" title="Align right"></button>
         </span>
 
         <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
 
         <span class="ql-formats">
-            <button class="ql-link" title="Insert link"></button>
-            {{-- <button class="ql-image" title="Insert image"></button> --}}
+            <button type="button" class="ql-link" title="Insert link"></button>
+            {{-- <button type="button" class="ql-image" title="Insert image"></button> --}}
         </span>
 
         <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
 
         <span class="ql-formats">
-            <button type="button" @click="quill.history.undo()" title="Undo" aria-label="Undo">
+            <button type="button" @click="undo()" title="Undo" aria-label="Undo">
                 <svg class="mx-auto size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
             </button>
-            <button type="button" @click="quill.history.redo()" title="Redo" aria-label="Redo">
+            <button type="button" @click="redo()" title="Redo" aria-label="Redo">
                 <svg class="mx-auto size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>
             </button>
         </span>
@@ -182,20 +204,23 @@ new class extends Component {
         <span class="mx-1 h-5 w-px bg-border" aria-hidden="true"></span>
 
         <span class="ql-formats">
-            <button class="ql-clean" title="Clear formatting"></button>
+            <button type="button" class="ql-clean" title="Clear formatting"></button>
         </span>
     </div>
 
     <div x-ref="editor" style="min-height: {{ $minHeight }}px;"></div>
 
-    <div class="flex items-center justify-between border-t border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+    <div class="flex items-center justify-between rounded-b-lg border-t border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
         <span x-ref="wordCount">0 words</span>
         <span x-ref="saveStatus">Saved</span>
     </div>
 </div>
 
 
-@assets
-    <link href="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.snow.css" rel="stylesheet" />
-    <script src="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.js"></script>
-@endassets
+{{-- Set quarry.editor.load_quill to false when the host loads Quill globally (npm + Vite or a CDN tag). --}}
+@if (config('quarry.editor.load_quill', true))
+    @assets
+        <link href="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.snow.css" rel="stylesheet" />
+        <script src="https://cdn.jsdelivr.net/npm/quill@2.0.2/dist/quill.js"></script>
+    @endassets
+@endif

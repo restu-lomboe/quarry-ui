@@ -155,13 +155,17 @@ Livewire 4 single-file component (starts with `<?php`, `new class extends Compon
 
 ### `editor`
 
-- Quill 2.0.2 is loaded from jsDelivr by `@assets`; no npm package. Apps with a strict CSP must allow `cdn.jsdelivr.net` or self-host Quill and edit the `@assets` block.
+- Quill 2.0.2 is loaded from jsDelivr by `@assets` by default (`quarry.editor.load_quill` = `true`). Set it to `false` when the host loads Quill globally via npm + Vite or a CDN tag in the layout; the component waits up to ~5s for a global `Quill`. Use exactly one loader: switching from npm to a CDN tag also means removing the `quill` imports from `resources/js/app.js`, otherwise Vite still resolves the package. Apps with a strict CSP must allow `cdn.jsdelivr.net` or self-host Quill. See README and https://quilljs.com/.
 - Props: `placeholder`, `uploadEndpoint` (default `/api/uploads/image`), `minHeight`.
 - `wire:ignore` and an init guard prevent double initialisation; it waits up to ~5s for `Quill` to appear.
+- Do **not** store the Quill instance in Alpine reactive state (`this.quill`). Alpine proxies it, and Quill's selection internals then throw `Cannot read properties of null (reading 'offset')` on undo/redo. Store it on `this.$refs.editor._quill` and call methods on that raw instance.
+- The editor `x-data` attribute is double-quoted. Never use a raw `"` inside it, including inside `//` comments, or the HTML attribute is truncated and Alpine reports `Unexpected token ')'`. Use single quotes or no quotes in comments and strings.
 - The initial value is loaded with `quill.clipboard.convert({ html: @js($value) })`, **not** `innerHTML`, so scripts and event attributes in stored HTML are dropped. Do not replace this with `innerHTML`.
 - Value written back on a 500ms debounce with `$wire.set('value', quill.root.innerHTML)`.
 - **The value is raw browser HTML.** Host apps must sanitize it server-side before storing or rendering with `{!! !!}`. Keep that warning in the stub and README.
-- The image toolbar button is intentionally commented out. The handler POSTs multipart to `uploadEndpoint` with `X-CSRF-TOKEN` from `meta[name=csrf-token]` and expects `{ "url": "..." }`.
+- The toolbar root must not use `overflow-hidden`; Quill's link tooltip and header picker are positioned inside the editor and would be clipped. Toolbar buttons are `type="button"`; undo/redo guard against `quill` being null.
+- The link button follows Quill's default: it requires a selected text range; the inline tooltip opens near the selection.
+- The image toolbar button is intentionally commented out. The handler POSTs multipart to `uploadEndpoint` with `X-CSRF-TOKEN` from `meta[name=csrf-token]` and expects `{ "url": "..." }`. Uncomment it and provide an endpoint to enable it.
 - Quill Snow dark mode is not verified.
 
 ## Stub conventions
@@ -169,7 +173,7 @@ Livewire 4 single-file component (starts with `<?php`, `new class extends Compon
 - A stub is `stubs/components/<name>.blade.php.stub`; the registry file is `<name>.blade.php`.
 - Start Blade stubs with `@props([...])` and use `$attributes->class([...])` so caller classes append (Quarry does not replace conflicting utilities).
 - Use the theme tokens (`bg-primary`, `border-border`, `text-muted-foreground`, `ring-ring`, …), never raw palette colours.
-- Keep Blade directives balanced; the integrity test counts `@if/@endif`, `@isset/@endisset`, `@php/@endphp`, `@foreach/@endforeach`, `{{ }}`, `{!! !!}`.
+- Keep Blade directives balanced; the integrity test counts `@if/@endif`, `@isset/@endisset`, `@php/@endphp`, `@foreach/@endforeach`, `@assets/@endassets`, `@script/@endscript`, `{{ }}`, `{!! !!}`.
 - Any stub using `x-cloak` requires the `[x-cloak]` rule in the theme (the test checks this).
 - No Font Awesome classes or legacy tokens (`border-line`, `bg-surface`, `text-ink`, `text-mist`, `bg-card`, `focus:ring-amber`); the test checks this.
 - Livewire stubs must start with `<?php`, contain `new class extends Component`, and include `#[Modelable]` (the test checks this).
@@ -193,6 +197,7 @@ Changing a token re-themes every component in the host app.
 | `quarry.paths.components` | `resources/views/components` | Relative to the app base path |
 | `quarry.paths.css` | `resources/css/quarry.css` | Theme output |
 | `quarry.paths.css_entry` | `resources/css/app.css` | Where `quarry:init` injects the import |
+| `quarry.editor.load_quill` | `true` | `true` loads Quill from jsDelivr via `@assets`; `false` expects a global `Quill` (npm + Vite or a CDN tag) |
 | `quarry.select.allowed_models` | `[]` | Empty means every model is refused (403) |
 | `quarry.livewire.emoji` | `null` | `null` follows Livewire's `make_command.emoji`; `true`/`false` forces it |
 
@@ -205,7 +210,7 @@ Changing a token re-themes every component in the host app.
   - `InstallerTest` — add/update/diff/status/theme/lock/CSS import in temp directories.
   - `RegistryTest` — dependency order, unknown components, cycles, shipped registry consistency.
   - `LineDiffTest` — unified diff output.
-  - `StubIntegrityTest` — registry/stub parity, declared dependencies, balanced directives, no raw colours/legacy tokens, `x-cloak` theme rule, Livewire single-file shape, select allowlist config, editor no-`innerHTML`.
+  - `StubIntegrityTest` — registry/stub parity, declared dependencies, balanced directives, no raw colours/legacy tokens, `x-cloak` theme rule, Livewire single-file shape, select allowlist config, editor no-`innerHTML`, CDN opt-out, toolbar form safety, no popover clipping, and non-reactive Quill state.
 - `tests/bootstrap.php` uses Composer's autoloader when available, otherwise a local PSR-4 loader, so the core can be tested standalone.
 
 Verification commands are for the **user** to run (agents must not run them). From the host app root:
@@ -225,12 +230,12 @@ vendor/bin/pint quarry/src quarry/config --format agent
 
 - **Pest/PHPUnit mismatch.** README and `composer.json` say Pest; the tests are PHPUnit classes. Either migrate the tests or remove Pest and fix the docs.
 - **No render tests.** Nothing exercises the Blade/Livewire stubs inside a Laravel app. Add Orchestra Testbench tests (and browser/Dusk or Pest browser tests for Alpine/`<dialog>` behaviour).
-- **Host lock is incomplete.** At the time of writing, the host app's `quarry-lock.json` lists only `button`, `field`, `input`, and `modal`; the registry ships 11 components. Do not infer component coverage from the host lock file.
+- **Host lock can lag.** The host app's `quarry-lock.json` only records files the installer has written; use `quarry:list` to see what is actually installed. Do not infer package coverage from the lock file.
 - **No `quarry:remove`.** Uninstalling a component is manual.
 - **Maturity is cosmetic.** `status` exists and `quarry:add` warns, but every shipped component is `stable`.
 - **`select` performance.** `contains` search uses a leading `%` wildcard; search columns should be indexed and `prefix` should be preferred where possible. The result window grows as `page * perPage`.
 - **`select` API mode contract is loose.** It accepts three response shapes and does not validate them.
-- **Editor CSP/CDN and dark mode.** Quill is loaded from jsDelivr; Snow dark mode is untested; the upload endpoint is an app responsibility.
+- **Editor CSP/CDN and dark mode.** Quill defaults to jsDelivr; hosts can load it globally via npm + Vite or a CDN tag; Snow dark mode is untested; the upload endpoint is an app responsibility.
 - **Class conflicts are by design.** `class="px-8"` appends, it does not replace `px-4`; use Tailwind's `!` important modifier or edit the copy.
 - **Stale README details.** The README uses `quarry:diff {name}` while the command argument is `{component}`; align wording when touching it.
 - **`Installer::ensureCssImport` is line-based.** It only understands `@import "tailwindcss";` on its own line; other entry files require manual wiring (the command warns).
