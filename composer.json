@@ -1,0 +1,40 @@
+{
+    "name": "developerawam/quarry",
+    "description": "Quarry: cut UI components out of the package and into your Laravel app. Blade, Alpine.js and Livewire 4, styled with Tailwind CSS v4.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["laravel", "livewire", "alpinejs", "tailwindcss", "ui", "components", "quarry"],
+    "require": {
+        "php": "^8.2",
+        "illuminate/console": "^12.0|^13.0",
+        "illuminate/support": "^12.0|^13.0",
+        "laravel/prompts": "^0.3",
+        "livewire/livewire": "^4.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^10.0|^11.0",
+        "pestphp/pest": "^3.0|^4.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "DeveloperAwam\\Quarry\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "DeveloperAwam\\Quarry\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "DeveloperAwam\\Quarry\\QuarryServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "pest"
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

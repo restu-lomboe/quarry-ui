@@ -1,0 +1,711 @@
+<?php
+
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\Modelable;
+use Livewire\Component;
+
+new class extends Component
+{
+    #[Modelable]
+    public $value = null;
+
+    // ===== mode 1: directly from an Eloquent model =====
+    #[Locked]
+    public ?string $model = null;
+
+    #[Locked]
+    public array $searchColumns = ['name'];
+
+    // ===== mode 2 (optional): from an external API =====
+    #[Locked]
+    public ?string $endpoint = null;
+
+    #[Locked]
+    public string $valueKey = 'id';
+
+    #[Locked]
+    public string $labelKey = 'name';
+
+    #[Locked]
+    public string $placeholder = 'Select…';
+
+    #[Locked]
+    public int $perPage = 20;
+
+    #[Locked]
+    public bool $required = false;
+
+    public array $filters = [];
+
+    #[Locked]
+    public array $filterable = [];
+
+    #[Locked]
+    public ?string $allLabel = null;
+
+    #[Locked]
+    public $allValue = null;
+
+    #[Locked]
+    public ?string $scope = null;
+
+    #[Locked]
+    public array $scopeParams = [];
+
+    #[Locked]
+    public string $searchMode = 'contains';
+
+    #[Locked]
+    public int $minSearchLength = 0;
+
+    #[Locked]
+    public ?string $orderBy = null;
+
+    // state for model mode (handled by the server, not Alpine)
+    public string $query = '';
+
+    #[Locked]
+    public int $page = 1;
+
+    #[Locked]
+    public ?string $initialSelectedLabel = null;
+
+    public function mount(
+        ?string $model = null,
+        array $searchColumns = ['name'],
+        ?string $endpoint = null,
+        string $valueKey = 'id',
+        string $labelKey = 'name',
+        string $placeholder = 'Select…',
+        int $perPage = 20,
+        $value = null,
+        ?string $selectedLabel = null,
+        bool $required = false,
+        array $filters = [],
+        array $filterable = [],
+        ?string $scope = null,
+        array $scopeParams = [],
+        ?string $allLabel = null,
+        $allValue = null,
+        string $searchMode = 'contains',
+        int $minSearchLength = 0,
+        ?string $orderBy = null,
+    ) {
+        abort_if(! $model && ! $endpoint, 500, 'The select requires either `model` or `endpoint`.');
+
+        if ($model !== null) {
+            abort_unless(class_exists($model), 403);
+            abort_unless(is_subclass_of($model, \Illuminate\Database\Eloquent\Model::class), 403);
+            abort_unless(
+                in_array($model, config('quarry.select.allowed_models', []), true),
+                403,
+                config('app.debug') ? "Model [{$model}] is not listed in config('quarry.select.allowed_models')." : '',
+            );
+
+            $policy = Gate::getPolicyFor($model);
+            if ($policy !== null) {
+                Gate::authorize('viewAny', $model);
+            }
+        }
+
+        $this->model = $model;
+        if ($model && $scope) {
+            abort_if(! method_exists($model, 'scope'.\Illuminate\Support\Str::studly($scope)), 500, "Scope [{$scope}] does not exist on model [{$model}].");
+        }
+        $this->scope = $scope;
+        $this->scopeParams = $scopeParams;
+        $this->searchColumns = $searchColumns;
+        $this->endpoint = $endpoint;
+        $this->valueKey = $valueKey;
+        $this->labelKey = $labelKey;
+        $this->placeholder = $placeholder;
+        $this->perPage = max(1, min($perPage, 50));
+        $this->value = $value;
+        $this->initialSelectedLabel = $selectedLabel;
+        $this->required = $required;
+        $this->filters = $filters;
+        // Preserve the existing filter keys as the allowlist when none is provided.
+        $this->filterable = $filterable !== [] ? $filterable : array_keys($filters);
+        $this->allLabel = $allLabel;
+        $this->allValue = $allValue;
+
+        abort_unless(in_array($searchMode, ['contains', 'prefix'], true), 500, 'Invalid search mode.');
+        abort_if($minSearchLength < 0, 500, 'minSearchLength must be greater than or equal to zero.');
+        if ($orderBy !== null) {
+            abort_unless(preg_match('/^[A-Za-z0-9_]+$/', $orderBy) === 1, 500, 'Invalid orderBy column.');
+        }
+
+        $this->searchMode = $searchMode;
+        $this->minSearchLength = $minSearchLength;
+        $this->orderBy = $orderBy;
+
+        if ($this->allLabel !== null && (string) $this->value === (string) $this->allValue) {
+            $this->initialSelectedLabel = $this->allLabel;
+        }
+    }
+
+    public function usesModel(): bool
+    {
+        return filled($this->model);
+    }
+
+    public function updatedQuery(): void
+    {
+        $this->page = 1;
+    }
+
+    public function updatedFilters(): void
+    {
+        $this->page = 1;
+    }
+
+    private function baseQuery(): \Illuminate\Database\Eloquent\Builder
+    {
+        $builder = ($this->model)::query();
+
+        if ($this->scope) {
+            $builder->{$this->scope}(...$this->scopeParams);
+        }
+
+        return $builder;
+    }
+
+    /**
+     * Parse labelKey into array of columns.
+     * Supports single column "name" or multi column "code,description" (comma-separated).
+     * Multi columns will be joined with " - " for display.
+     */
+    private function labelKeys(): array
+    {
+        if (str_contains($this->labelKey, ',')) {
+            return array_values(array_filter(array_map('trim', explode(',', $this->labelKey))));
+        }
+
+        return [$this->labelKey];
+    }
+
+    private function labelRelations(): array
+    {
+        return collect($this->labelKeys())
+            ->filter(fn (string $key): bool => str_contains($key, '.'))
+            ->map(fn (string $key): string => \Illuminate\Support\Str::beforeLast($key, '.'))
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    private function buildLabel($row): string
+    {
+        $keys = $this->labelKeys();
+
+        if (count($keys) === 1) {
+            return strip_tags((string) data_get($row, $keys[0], ''));
+        }
+
+        $parts = [];
+        foreach ($keys as $col) {
+            $val = strip_tags((string) data_get($row, $col, ''));
+            $val = trim($val);
+            if ($val !== '') {
+                // limit each part to avoid overly long labels in dropdown
+                $parts[] = \Illuminate\Support\Str::limit($val, 80);
+            }
+        }
+
+        return implode(' - ', $parts);
+    }
+
+    private function escapeLike(string $value): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+    }
+
+    #[Computed]
+    public function items(): array
+    {
+        if (! $this->usesModel()) {
+            return [];
+        }
+
+        // Search columns should be indexed. "contains" uses a leading wildcard and cannot use a normal B-tree index.
+        $builder = $this->baseQuery();
+
+        $filters = array_intersect_key($this->filters, array_flip($this->filterable));
+
+        foreach ($filters as $column => $filterValue) {
+            if ($filterValue === null || $filterValue === '') {
+                continue;
+            }
+
+            if (str_contains($column, '.')) {
+                $relation = \Illuminate\Support\Str::beforeLast($column, '.');
+                $relatedColumn = \Illuminate\Support\Str::afterLast($column, '.');
+                $builder->whereHas($relation, fn ($query) => $query->where($relatedColumn, $filterValue));
+
+                continue;
+            }
+
+            $builder->where($column, $filterValue);
+        }
+
+        if ($this->query !== '' && ($this->minSearchLength === 0 || mb_strlen($this->query) >= $this->minSearchLength)) {
+            $search = $this->escapeLike($this->query);
+            $pattern = $this->searchMode === 'prefix' ? "{$search}%" : "%{$search}%";
+
+            $builder->where(function ($q) use ($pattern) {
+                foreach ($this->searchColumns as $column) {
+                    if (str_contains($column, '.')) {
+                        $relation = \Illuminate\Support\Str::beforeLast($column, '.');
+                        $relatedColumn = \Illuminate\Support\Str::afterLast($column, '.');
+                        $q->orWhereHas($relation, fn ($query) => $query->where($relatedColumn, 'like', $pattern));
+
+                        continue;
+                    }
+
+                    $q->orWhere($column, 'like', $pattern);
+                }
+            });
+        }
+
+        if ($this->orderBy !== null && $this->orderBy !== $this->valueKey) {
+            $builder->orderBy($this->orderBy);
+        }
+
+        $builder->orderBy($this->valueKey);
+        $builder->limit($this->page * $this->perPage);
+
+        $labelKeys = $this->labelKeys();
+        $relations = $this->labelRelations();
+
+        if ($relations === []) {
+            $builder->select(array_unique(array_merge([$this->valueKey], $labelKeys)));
+        } else {
+            $builder->with($relations);
+        }
+
+        return $builder
+            ->get()
+            ->map(fn ($row) => [
+                $this->valueKey => $row->{$this->valueKey},
+                $this->labelKey => $this->buildLabel($row),
+            ])
+            ->all();
+    }
+
+    #[Computed]
+    public function hasMore(): bool
+    {
+        return count($this->items) === $this->page * $this->perPage;
+    }
+
+    #[Computed]
+    public function selectedLabelResolved(): ?string
+    {
+        if (! $this->usesModel()) {
+            return null;
+        }
+
+        if ($this->value !== null && ! is_scalar($this->value)) {
+            return null;
+        }
+
+        if ($this->allLabel !== null && (string) $this->value === (string) $this->allValue) {
+            return $this->allLabel;
+        }
+
+        if (blank($this->value)) {
+            return null;
+        }
+
+        foreach ($this->items as $item) {
+            if ((string) $item[$this->valueKey] === (string) $this->value) {
+                return $item[$this->labelKey];
+            }
+        }
+
+        $query = $this->baseQuery()->where($this->valueKey, $this->value);
+        $relations = $this->labelRelations();
+
+        if ($relations !== []) {
+            $query->with($relations);
+        } else {
+            $query->select(array_unique(array_merge([$this->valueKey], $this->labelKeys())));
+        }
+
+        $row = $query->first();
+
+        return $row ? $this->buildLabel($row) : null;
+    }
+
+    public function loadMore(): void
+    {
+        if (! $this->hasMore) {
+            return;
+        }
+
+        $this->page++;
+        unset($this->items, $this->hasMore);
+    }
+
+    public function selectItem($key): void
+    {
+        if (! is_scalar($key) && $key !== null) {
+            return;
+        }
+
+        if ($this->allLabel !== null && (string) $key === (string) $this->allValue) {
+            $this->value = $key;
+
+            return;
+        }
+
+        if ($this->usesModel() && ! $this->baseQuery()->where($this->valueKey, $key)->exists()) {
+            return;
+        }
+
+        $this->value = $key;
+    }
+
+    public function clearSelection(): void
+    {
+        $this->value = $this->allLabel !== null ? $this->allValue : null;
+    }
+};
+
+?>
+
+<div>
+    @if ($usesModel = $this->usesModel())
+        @php
+            $resolvedLabel = $this->selectedLabelResolved;
+            $optionOffset = $allLabel !== null ? 1 : 0;
+        @endphp
+        <!-- ===================== MODE: MODEL (server-driven) ===================== -->
+        <div
+            x-data="{
+                open: false,
+                activeIndex: -1,
+                scrollTimer: null,
+                observer: null,
+                init() {
+                    this.$nextTick(() => {
+                        this.observer = new MutationObserver(() => { this.activeIndex = -1; });
+                        this.observer.observe(this.$el, { childList: true, subtree: true });
+                    });
+                },
+                destroy() { if (this.observer) this.observer.disconnect(); },
+                options() { return Array.from(this.$el.querySelectorAll('[role=option]')); },
+                activeDescendant() {
+                    const options = this.options();
+                    return this.activeIndex >= 0 && options[this.activeIndex] ? options[this.activeIndex].id : null;
+                },
+                openDropdown() {
+                    this.open = true;
+                    this.$nextTick(() => {
+                        this.activeIndex = -1;
+                        if (this.$refs.searchInput) this.$refs.searchInput.focus();
+                    });
+                },
+                toggle() { this.open ? this.close() : this.openDropdown(); },
+                close() { this.open = false; this.activeIndex = -1; },
+                closeAndFocus() {
+                    this.open = false;
+                    this.activeIndex = -1;
+                    this.$nextTick(() => { if (this.$refs.trigger) this.$refs.trigger.focus(); });
+                },
+                setActive(index) {
+                    const options = this.options();
+                    if (options.length === 0) { this.activeIndex = -1; return; }
+                    this.activeIndex = Math.max(0, Math.min(options.length - 1, index));
+                    this.$nextTick(() => {
+                        const active = this.options()[this.activeIndex];
+                        if (active) active.scrollIntoView({ block: 'nearest' });
+                    });
+                },
+                moveActive(delta) {
+                    const options = this.options();
+                    if (options.length === 0) return;
+                    if (this.activeIndex < 0) { this.setActive(delta > 0 ? 0 : options.length - 1); return; }
+                    this.setActive(this.activeIndex + delta);
+                },
+                selectActive() {
+                    const active = this.options()[this.activeIndex];
+                    if (active) active.click();
+                },
+                onSearchKeydown(event) {
+                    switch (event.key) {
+                        case 'ArrowDown': event.preventDefault(); this.moveActive(1); break;
+                        case 'ArrowUp': event.preventDefault(); this.moveActive(-1); break;
+                        case 'Home': event.preventDefault(); this.setActive(0); break;
+                        case 'End': event.preventDefault(); this.setActive(this.options().length - 1); break;
+                        case 'Enter': event.preventDefault(); this.selectActive(); break;
+                        case 'Escape': event.preventDefault(); this.closeAndFocus(); break;
+                        case 'Tab': this.close(); break;
+                    }
+                },
+                onScroll(event) {
+                    clearTimeout(this.scrollTimer);
+                    this.scrollTimer = setTimeout(() => {
+                        const el = event.target;
+                        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24 && el.dataset.hasMore === 'true') {
+                            this.$wire.loadMore();
+                        }
+                    }, 150);
+                }
+            }"
+            x-id="['advanced-select-listbox', 'advanced-select-option']"
+            @click.outside="close()"
+            class="relative w-full">
+
+            <button type="button" x-ref="trigger" @click="toggle()"
+                @keydown.arrow-down.prevent="openDropdown()"
+                @keydown.arrow-up.prevent="openDropdown()"
+                class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                role="combobox"
+                aria-haspopup="listbox"
+                :aria-expanded="open"
+                :aria-controls="$id('advanced-select-listbox')"
+                :aria-activedescendant="activeDescendant()"
+                aria-required="{{ $required ? 'true' : 'false' }}">
+                <span class="truncate {{ $resolvedLabel ? 'pr-6 text-foreground' : 'text-muted-foreground' }}">{{ $resolvedLabel ?: $placeholder }} @if($required && !$resolvedLabel)<span class="text-destructive">*</span>@endif</span>
+                <span class="flex shrink-0 items-center gap-2">
+                    <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </span>
+            </button>
+
+            @if ($resolvedLabel)
+                <button type="button" wire:click="clearSelection" @click.stop="closeAndFocus()"
+                    class="absolute right-9 top-1/2 z-10 inline-flex -translate-y-1/2 appearance-none items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label="Clear selection" title="Clear selection">
+                    <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            @endif
+
+            <div x-show="open" x-transition x-cloak
+                class="absolute z-30 mt-2 w-full rounded-lg border border-border bg-background p-2 shadow-lg">
+
+                <div class="relative mb-2">
+                    <svg class="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <input type="text" wire:model.live.debounce.300ms="query" x-ref="searchInput"
+                        @keydown="onSearchKeydown($event)"
+                        @input="activeIndex = -1"
+                        placeholder="Type to search…"
+                        aria-label="Search options"
+                        :aria-controls="$id('advanced-select-listbox')"
+                        :aria-activedescendant="activeDescendant()"
+                        class="w-full rounded-md border border-input bg-background py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                </div>
+
+                <ul role="listbox" :id="$id('advanced-select-listbox')"
+                    data-has-more="{{ $this->hasMore ? 'true' : 'false' }}"
+                    class="max-h-64 space-y-0.5 overflow-hidden overflow-y-auto [&::-webkit-scrollbar]:w-3 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-muted-foreground/40 [&::-webkit-scrollbar-track]:bg-muted"
+                    @scroll="onScroll($event)">
+
+                    <li wire:loading wire:target="query,filters" role="status" aria-live="polite"
+                        class="px-3 py-6 text-center text-xs text-muted-foreground"><svg class="mr-1.5 inline size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Loading…</li>
+
+                    @if ($allLabel !== null)
+                        <li wire:key="advanced-select-item-all"
+                            :id="$id('advanced-select-option', 'all')"
+                            role="option"
+                            aria-selected="{{ (string) $value === (string) $allValue ? 'true' : 'false' }}"
+                            wire:click="selectItem(@js($allValue))" @click="closeAndFocus()"
+                            @mouseenter="activeIndex = 0"
+                            :class="{ 'bg-muted': activeIndex === 0 }"
+                            class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted {{ (string) $value === (string) $allValue ? 'text-primary' : 'text-foreground' }}">
+                            <span class="truncate">{{ $allLabel }}</span>
+                            @if ((string) $value === (string) $allValue)
+                                <svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                            @endif
+                        </li>
+                    @endif
+
+                    @if (count($this->items) === 0)
+                        <li wire:loading.remove wire:target="query,filters" role="status" aria-live="polite"
+                            class="px-3 py-6 text-center text-xs text-muted-foreground">No results found</li>
+                    @endif
+
+                    @foreach ($this->items as $item)
+                        <li wire:key="advanced-select-item-{{ $item[$valueKey] }}"
+                            :id="$id('advanced-select-option', 'item-' + @js($item[$valueKey]))"
+                            role="option"
+                            aria-selected="{{ (string) $value === (string) $item[$valueKey] ? 'true' : 'false' }}"
+                            wire:click="selectItem(@js($item[$valueKey]))" @click="closeAndFocus()"
+                            @mouseenter="activeIndex = {{ $optionOffset + $loop->index }}"
+                            :class="{ 'bg-muted': activeIndex === {{ $optionOffset + $loop->index }} }"
+                            class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted {{ (string) $value === (string) $item[$valueKey] ? 'text-primary' : 'text-foreground' }}">
+                            <span class="truncate">{{ $item[$labelKey] }}</span>
+                            @if ((string) $value === (string) $item[$valueKey])
+                                <svg class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                            @endif
+                        </li>
+                    @endforeach
+
+                    <li wire:loading wire:target="loadMore" role="status" aria-live="polite"
+                        class="px-3 py-2 text-center text-xs text-muted-foreground"><svg class="mr-1.5 inline size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Loading more…</li>
+                </ul>
+            </div>
+        </div>
+    @else
+        <!-- ===================== MODE: API (client-driven, Alpine + fetch) ===================== -->
+        <div
+            x-data="{
+                endpoint: @js($endpoint), valueKey: @js($valueKey), labelKey: @js($labelKey), perPage: @js($perPage), placeholder: @js($placeholder), required: @js($required),
+                open: false, query: '', items: [], selected: @js($value) !== null && @js($value) !== '' ? { [@js($valueKey)]: @js($value), [@js($labelKey)]: @js($initialSelectedLabel) } : null,
+                loading: false, loadingMore: false, page: 1, hasMore: true, debounceTimer: null,
+                activeIndex: -1, observer: null,
+                init() {
+                    this.$nextTick(() => {
+                        this.observer = new MutationObserver(() => { this.activeIndex = -1; });
+                        this.observer.observe(this.$el, { childList: true, subtree: true });
+                    });
+                },
+                destroy() { if (this.observer) this.observer.disconnect(); },
+                options() { return Array.from(this.$el.querySelectorAll('[role=option]')); },
+                activeDescendant() {
+                    const options = this.options();
+                    return this.activeIndex >= 0 && options[this.activeIndex] ? options[this.activeIndex].id : null;
+                },
+                openDropdown() {
+                    this.open = true;
+                    this.$nextTick(() => {
+                        this.activeIndex = -1;
+                        if (this.$refs.searchInput) this.$refs.searchInput.focus();
+                        if (this.items.length === 0) this.fetchItems(true);
+                    });
+                },
+                toggle() { this.open ? this.close() : this.openDropdown(); },
+                close() { this.open = false; this.activeIndex = -1; },
+                closeAndFocus() {
+                    this.open = false;
+                    this.activeIndex = -1;
+                    this.$nextTick(() => { if (this.$refs.trigger) this.$refs.trigger.focus(); });
+                },
+                setActive(index) {
+                    const options = this.options();
+                    if (options.length === 0) { this.activeIndex = -1; return; }
+                    this.activeIndex = Math.max(0, Math.min(options.length - 1, index));
+                    this.$nextTick(() => {
+                        const active = this.options()[this.activeIndex];
+                        if (active) active.scrollIntoView({ block: 'nearest' });
+                    });
+                },
+                moveActive(delta) {
+                    const options = this.options();
+                    if (options.length === 0) return;
+                    if (this.activeIndex < 0) { this.setActive(delta > 0 ? 0 : options.length - 1); return; }
+                    this.setActive(this.activeIndex + delta);
+                },
+                selectActive() {
+                    const active = this.options()[this.activeIndex];
+                    if (active) active.click();
+                },
+                onSearchKeydown(event) {
+                    switch (event.key) {
+                        case 'ArrowDown': event.preventDefault(); this.moveActive(1); break;
+                        case 'ArrowUp': event.preventDefault(); this.moveActive(-1); break;
+                        case 'Home': event.preventDefault(); this.setActive(0); break;
+                        case 'End': event.preventDefault(); this.setActive(this.options().length - 1); break;
+                        case 'Enter': event.preventDefault(); this.selectActive(); break;
+                        case 'Escape': event.preventDefault(); this.closeAndFocus(); break;
+                        case 'Tab': this.close(); break;
+                    }
+                },
+                onSearch() {
+                    clearTimeout(this.debounceTimer);
+                    this.debounceTimer = setTimeout(() => {
+                        this.activeIndex = -1;
+                        this.page = 1;
+                        this.hasMore = true;
+                        this.fetchItems(true);
+                    }, 300);
+                },
+                onScroll(e) {
+                    var el = e.target;
+                    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 24) this.loadMore();
+                },
+                loadMore() {
+                    if (this.loading || this.loadingMore || !this.hasMore) return;
+                    this.loadingMore = true;
+                    this.page++;
+                    this.fetchItems(false);
+                },
+                fetchItems(reset) {
+                    if (reset) this.loading = true;
+                    var url = this.endpoint + '?q=' + encodeURIComponent(this.query) + '&page=' + this.page + '&per_page=' + this.perPage;
+                    fetch(url).then(res => res.json()).then(data => {
+                        var results = data.data || data.results || data || [];
+                        this.items = reset ? results : this.items.concat(results);
+                        this.hasMore = results.length === this.perPage;
+                    }).catch(() => { if (reset) this.items = []; }).finally(() => { this.loading = false; this.loadingMore = false; });
+                },
+                select(item) {
+                    this.selected = item;
+                    this.query = '';
+                    this.$wire.set('value', item[this.valueKey]);
+                    this.closeAndFocus();
+                },
+                clear() {
+                    this.selected = null;
+                    this.$wire.set('value', null);
+                    this.closeAndFocus();
+                }
+            }"
+            x-id="['advanced-select-listbox', 'advanced-select-option']"
+            @click.outside="close()" class="relative w-full">
+
+            <button type="button" x-ref="trigger" @click="toggle()"
+                @keydown.arrow-down.prevent="openDropdown()"
+                @keydown.arrow-up.prevent="openDropdown()"
+                class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                role="combobox"
+                aria-haspopup="listbox"
+                :aria-expanded="open"
+                :aria-controls="$id('advanced-select-listbox')"
+                :aria-activedescendant="activeDescendant()"
+                :aria-required="required ? 'true' : 'false'">
+                <span class="truncate" :class="selected ? 'pr-6 text-foreground' : 'text-muted-foreground'" x-text="selected ? selected[labelKey] : (placeholder + (required && !selected ? ' *' : ''))"></span>
+                <span class="flex shrink-0 items-center gap-2">
+                    <svg class="size-3.5 text-muted-foreground transition-transform" :class="open && 'rotate-180'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </span>
+            </button>
+
+            <button type="button" x-show="selected" @click.stop="clear()"
+                class="absolute right-9 top-1/2 z-10 inline-flex -translate-y-1/2 appearance-none items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label="Clear selection" title="Clear selection">
+                <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+
+            <div x-show="open" x-transition x-cloak
+                class="absolute z-30 mt-2 w-full rounded-lg border border-border bg-background p-2 shadow-lg">
+                <div class="relative mb-2">
+                    <svg class="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <input type="text" x-model="query" @input="onSearch()" @keydown="onSearchKeydown($event)" x-ref="searchInput" placeholder="Type to search…"
+                        aria-label="Search options"
+                        :aria-controls="$id('advanced-select-listbox')"
+                        :aria-activedescendant="activeDescendant()"
+                        class="w-full rounded-md border border-input bg-background py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                </div>
+                <ul role="listbox" :id="$id('advanced-select-listbox')" class="max-h-64 space-y-0.5 overflow-y-auto" @scroll="onScroll($event)">
+                    <template x-if="loading"><li role="status" aria-live="polite" class="px-3 py-6 text-center text-xs text-muted-foreground"><svg class="mr-1.5 inline size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Loading…</li></template>
+                    <template x-if="!loading && items.length === 0"><li role="status" aria-live="polite" class="px-3 py-6 text-center text-xs text-muted-foreground">No results found</li></template>
+                    <template x-for="(item, itemIndex) in items" :key="item[valueKey]">
+                        <li :id="$id('advanced-select-option', 'item-' + item[valueKey])"
+                            role="option"
+                            :aria-selected="selected && selected[valueKey] === item[valueKey] ? 'true' : 'false'"
+                            @click="select(item)"
+                            @mouseenter="activeIndex = itemIndex"
+                            class="flex cursor-pointer items-center justify-between gap-2 rounded-md px-3 py-2 text-sm transition-colors hover:bg-muted"
+                            :class="{ 'bg-muted': activeIndex === itemIndex, 'text-primary': selected && selected[valueKey] === item[valueKey], 'text-foreground': !(selected && selected[valueKey] === item[valueKey]) }">
+                            <span class="truncate" x-text="item[labelKey]"></span>
+                            <svg x-show="selected && selected[valueKey] === item[valueKey]" class="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </li>
+                    </template>
+                    <li x-show="loadingMore" role="status" aria-live="polite" class="px-3 py-2 text-center text-xs text-muted-foreground"><svg class="mr-1.5 inline size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Loading more…</li>
+                </ul>
+            </div>
+        </div>
+    @endif
+</div>

@@ -1,0 +1,76 @@
+@props([
+    'name',                // unique name used to open and close this modal
+    'title' => null,
+    'description' => null,
+    'size' => 'md',        // sm | md | lg | xl
+    'closeable' => true,   // Esc, backdrop click and the close button
+    'show' => false,       // open on page load
+])
+
+@php
+    $sizes = ['sm' => 'max-w-sm', 'md' => 'max-w-lg', 'lg' => 'max-w-2xl', 'xl' => 'max-w-4xl'];
+    $titleId = $name.'-title';
+    $descriptionId = $name.'-description';
+@endphp
+
+{{--
+    Native <dialog>: top layer (no z-index or teleport needed), focus trap, Esc and ::backdrop for free.
+    Open:  $dispatch('open-modal', { name: 'my-modal' })   or   $this->dispatch('open-modal', name: 'my-modal')
+    Close: $dispatch('close-modal', { name: 'my-modal' })
+    wire:ignore.self keeps the "open" attribute when the parent Livewire component re-renders.
+--}}
+<dialog
+    x-data="{
+        name: @js($name),
+        open() { if (! this.$el.open) this.$el.showModal() },
+        close() { if (this.$el.open) this.$el.close() },
+        target(e) { return e.detail?.name ?? e.detail },
+    }"
+    @if ($show) x-init="$nextTick(() => open())" @endif
+    x-on:open-modal.window="target($event) === name && open()"
+    x-on:close-modal.window="target($event) === name && close()"
+    @if ($closeable)
+        x-on:click="$event.target === $el && close()"
+    @else
+        x-on:cancel.prevent
+    @endif
+    wire:ignore.self
+    @if ($title) aria-labelledby="{{ $titleId }}" @endif
+    @if ($description) aria-describedby="{{ $descriptionId }}" @endif
+    {{ $attributes->class([
+        'm-auto w-[calc(100%-2rem)] overflow-hidden rounded-xl border border-border bg-background p-0 text-foreground shadow-xl',
+        $sizes[$size] ?? $sizes['md'],
+        'scale-95 opacity-0 transition-[opacity,scale,overlay,display] duration-150 transition-discrete',
+        'open:scale-100 open:opacity-100 starting:open:scale-95 starting:open:opacity-0',
+        'backdrop:bg-black/50 backdrop:backdrop-blur-[2px]',
+        'motion-reduce:transition-none',
+    ]) }}
+>
+    <div class="relative flex max-h-[85dvh] flex-col">
+        @if ($closeable)
+            <button
+                type="button"
+                x-on:click="close()"
+                aria-label="Close"
+                class="absolute right-3 top-3 inline-flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+                <svg class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+        @endif
+
+        @if ($title)
+            <header class="space-y-1 px-6 pb-2 pr-12 pt-6">
+                <h2 id="{{ $titleId }}" class="text-lg font-semibold leading-none">{{ $title }}</h2>
+                @if ($description)
+                    <p id="{{ $descriptionId }}" class="text-sm text-muted-foreground">{{ $description }}</p>
+                @endif
+            </header>
+        @endif
+
+        <div class="overflow-y-auto px-6 py-4">{{ $slot }}</div>
+
+        @isset($footer)
+            <footer class="flex flex-col-reverse gap-2 border-t border-border px-6 py-4 sm:flex-row sm:justify-end">{{ $footer }}</footer>
+        @endisset
+    </div>
+</dialog>

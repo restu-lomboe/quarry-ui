@@ -1,0 +1,38 @@
+@props([
+    'label' => null,
+    'hint' => null,
+    'error' => null, // overrides the automatic validation error
+    'name' => null,
+    'id' => null,
+])
+
+@php
+    // The validation key comes from name="" or wire:model="" (Livewire).
+    $model = $attributes->whereStartsWith('wire:model')->first();
+    $key = $name ?? $model;
+    $message = $error ?? (isset($errors) && $key ? $errors->first($key) : null);
+    $id ??= $key ? str_replace(['.', '[', ']'], '-', $key) : 'checkbox-'.substr(md5((string) $label), 0, 8);
+    $describedBy = $message ? $id.'-error' : ($hint ? $id.'-hint' : null);
+@endphp
+
+<x-__PREFIX__.field :id="$id" :hint="$hint" :error="$message" inline>
+    <div class="flex items-start gap-3">
+        <input
+            id="{{ $id }}"
+            type="checkbox"
+            @if ($name) name="{{ $name }}" @endif
+            @if ($message) aria-invalid="true" @endif
+            @if ($describedBy) aria-describedby="{{ $describedBy }}" @endif
+            {{ $attributes->class([
+                'mt-0.5 size-4 shrink-0 rounded-sm accent-primary',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                'aria-invalid:ring-2 aria-invalid:ring-destructive',
+                'disabled:cursor-not-allowed disabled:opacity-50',
+            ]) }}
+        />
+
+        @if ($label || ! $slot->isEmpty())
+            <label for="{{ $id }}" class="select-none text-sm font-medium leading-5">{{ $label ?? $slot }}</label>
+        @endif
+    </div>
+</x-__PREFIX__.field>

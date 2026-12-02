@@ -1,0 +1,19 @@
+@props([
+    'variant' => 'default', // default | secondary | outline | success | warning | destructive
+])
+
+@php
+    $variants = [
+        'default' => 'bg-primary text-primary-foreground',
+        'secondary' => 'bg-secondary text-secondary-foreground',
+        'outline' => 'border border-border text-foreground',
+        'success' => 'bg-success/15 text-success',
+        'warning' => 'bg-warning/20 text-warning-foreground',
+        'destructive' => 'bg-destructive/15 text-destructive',
+    ];
+@endphp
+
+<span {{ $attributes->class([
+    'inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium',
+    $variants[$variant] ?? $variants['default'],
+]) }}>{{ $slot }}</span>

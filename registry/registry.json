@@ -1,0 +1,104 @@
+{
+    "components": {
+        "field": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Label, hint and error wrapper used by form controls",
+            "files": [
+                "field.blade.php"
+            ]
+        },
+        "button": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Button and link-button with variants, sizes and a loading state",
+            "files": [
+                "button.blade.php"
+            ]
+        },
+        "input": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Text input with label, hint and automatic validation errors (wire:model aware)",
+            "dependencies": [
+                "field"
+            ],
+            "files": [
+                "input.blade.php"
+            ]
+        },
+        "textarea": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Textarea with label, hint and automatic validation errors (wire:model aware)",
+            "dependencies": [
+                "field"
+            ],
+            "files": [
+                "textarea.blade.php"
+            ]
+        },
+        "checkbox": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Checkbox with label, hint and validation errors",
+            "dependencies": [
+                "field"
+            ],
+            "files": [
+                "checkbox.blade.php"
+            ]
+        },
+        "toggle": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Switch built on a native checkbox (works with wire:model, no JavaScript)",
+            "dependencies": [
+                "field"
+            ],
+            "files": [
+                "toggle.blade.php"
+            ]
+        },
+        "badge": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Small status label with colour variants",
+            "files": [
+                "badge.blade.php"
+            ]
+        },
+        "alert": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Inline message with optional title and dismiss button",
+            "files": [
+                "alert.blade.php"
+            ]
+        },
+        "modal": {
+            "type": "blade",
+            "version": "0.1.0",
+            "description": "Accessible dialog built on the native <dialog> element, opened with events",
+            "files": [
+                "modal.blade.php"
+            ]
+        },
+        "select": {
+            "type": "livewire",
+            "version": "0.1.0",
+            "description": "Advanced select with server-side search and load-more (Eloquent model mode) or an external API",
+            "files": [
+                "select.blade.php"
+            ]
+        },
+        "editor": {
+            "type": "livewire",
+            "version": "0.1.0",
+            "description": "Rich text editor (Quill 2) with wire:model, word count and optional image upload",
+            "files": [
+                "editor.blade.php"
+            ]
+        }
+    }
+}

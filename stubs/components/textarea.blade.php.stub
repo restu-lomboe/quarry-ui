@@ -1,0 +1,34 @@
+@props([
+    'label' => null,
+    'hint' => null,
+    'error' => null, // overrides the automatic validation error
+    'name' => null,
+    'id' => null,
+    'rows' => 4,
+])
+
+@php
+    // The validation key comes from name="" or wire:model="" (Livewire).
+    $model = $attributes->whereStartsWith('wire:model')->first();
+    $key = $name ?? $model;
+    $message = $error ?? (isset($errors) && $key ? $errors->first($key) : null);
+    $id ??= $key ? str_replace(['.', '[', ']'], '-', $key) : 'textarea-'.substr(md5((string) $label), 0, 8);
+    $describedBy = $message ? $id.'-error' : ($hint ? $id.'-hint' : null);
+@endphp
+
+<x-__PREFIX__.field :id="$id" :label="$label" :hint="$hint" :error="$message" :required="$attributes->has('required')">
+    <textarea
+        id="{{ $id }}"
+        rows="{{ $rows }}"
+        @if ($name) name="{{ $name }}" @endif
+        @if ($message) aria-invalid="true" @endif
+        @if ($describedBy) aria-describedby="{{ $describedBy }}" @endif
+        {{ $attributes->class([
+            'flex min-h-20 w-full rounded-md border bg-background px-3 py-2 text-sm shadow-xs transition-colors',
+            'placeholder:text-muted-foreground',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+            'disabled:cursor-not-allowed disabled:opacity-50',
+            $message ? 'border-destructive' : 'border-input',
+        ]) }}
+    >{{ $slot }}</textarea>
+</x-__PREFIX__.field>
